@@ -995,28 +995,13 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
      * @return int|null The scale value, or null if the scale cannot be read.
      */
     private function get_grade_for_level(\core_competency\competency $competency, float $scaled): ?int {
-        $scaleconfig = $competency->get('scaleconfiguration');
-        if (empty($scaleconfig)) {
-            $framework = new \core_competency\competency_framework($competency->get('competencyframeworkid'));
-            $scaleconfig = $framework->get('scaleconfiguration');
-        }
-        $config = empty($scaleconfig) ? null : json_decode($scaleconfig);
-        if (!is_array($config)) {
+        // The scale resolves the framework's default when the competency has none of its own.
+        $count = count($competency->get_scale()->scale_items);
+        if ($count < 1) {
             return null;
         }
 
-        $ids = [];
-        foreach ($config as $item) {
-            if (isset($item->id)) {
-                $ids[] = (int) $item->id;
-            }
-        }
-        if (!$ids) {
-            return null;
-        }
-        sort($ids);
-
-        return $ids[(int) round($scaled * (count($ids) - 1))];
+        return 1 + (int) round($scaled * ($count - 1));
     }
 
     /**
