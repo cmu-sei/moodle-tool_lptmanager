@@ -510,7 +510,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         // An assessor's rating says how well the learner did, not only that they did it. Without
         // the extension the statement means "proficient", as it always has.
         $scaled = null;
-        if (isset($extensions->{self::EXT_ASSESSMENT})) {
+        if (property_exists($extensions, self::EXT_ASSESSMENT)) {
             $scaled = $this->extract_scaled_rating($extensions->{self::EXT_ASSESSMENT});
             if ($scaled === null) {
                 mtrace("Statement {$statementid} has an assessment rating without a usable level, skipping.");
@@ -519,7 +519,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         }
 
         // Find and grade matching competencies across all of the user's learning plans.
-        $result = $this->grade_competency_in_plans($user, $idnumber, $frameworkid, $statementid, $scaled);
+        $result = $this->grade_competency_in_plans($user, $idnumber, $frameworkid, $statementid, $scaled, $verb === self::VERB_VALIDATED);
 
         $competencyid = $result['competencyid'];
         if ($competencyid === null) {
@@ -871,6 +871,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
      * @param int $frameworkid The allowed framework the statement resolved to.
      * @param string $statementid The xAPI statement ID (for evidence note).
      * @param float|null $scaled The assessed level from 0 (lowest) to 1 (highest), or null for proficient.
+     * @param bool $isvalidation Whether the statement is a validated one.
      * @return array{competencyid: int|null, planid: int|null} The first matched competency and plan IDs.
      */
     private function grade_competency_in_plans(
@@ -878,7 +879,8 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         string $idnumber,
         int $frameworkid,
         string $statementid,
-        ?float $scaled = null
+        ?float $scaled = null,
+        bool $isvalidation = false
     ): array {
         $result = ['competencyid' => null, 'planid' => null];
         $plans = api::list_user_plans($user->id);
@@ -893,7 +895,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
                     continue;
                 }
                 $competency = $pc->competency;
-                $this->grade_competency($plan, $competency, $statementid, $scaled);
+                $this->grade_competency($plan, $competency, $statementid, $scaled, $isvalidation);
                 if ($result['competencyid'] === null) {
                     $result['competencyid'] = $competency->get('id');
                     $result['planid'] = $plan->get('id');
@@ -919,12 +921,14 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
      * @param \core_competency\competency $competency The competency to grade.
      * @param string $statementid The xAPI statement ID for the evidence note.
      * @param float|null $scaled The assessed level from 0 (lowest) to 1 (highest), or null for proficient.
+     * @param bool $isvalidation Whether the statement is a validated one, which never replaces a grade.
      */
     private function grade_competency(
         \core_competency\plan $plan,
         \core_competency\competency $competency,
         string $statementid,
-        ?float $scaled = null
+        ?float $scaled = null,
+        bool $isvalidation = false
     ): void {
         $grade = $scaled === null ? $this->get_proficient_grade($competency) : $this->get_grade_for_level($competency, $scaled);
         if ($grade === null) {
@@ -942,6 +946,12 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         ]);
         if ($usercompetency && $usercompetency->get('proficiency')) {
             mtrace("Competency {$competency->get('idnumber')} is already proficient in plan {$plan->get('id')}, not regrading.");
+            return;
+        }
+        // The echo of a low rating is a validated statement with no level of its own, which would
+        // otherwise be graded as proficient and undo the rating it reports.
+        if ($isvalidation && $usercompetency && $usercompetency->get('grade') !== null) {
+            mtrace("Competency {$competency->get('idnumber')} is already graded in plan {$plan->get('id')}, not regrading.");
             return;
         }
 

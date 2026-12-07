@@ -810,6 +810,55 @@ final class sync_lrs_competencies_test extends \advanced_testcase {
         $this->assertFalse($this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED));
     }
 
+    public function test_the_echo_of_a_low_rating_does_not_make_the_learner_proficient(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $learner = $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['scaled' => 0.0]);
+
+        ob_start();
+        $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
+        // The validated statement logstore_xapi sends back for that rating carries no level.
+        $echo = $this->validated_statement();
+        $echo->id = 'statement-2';
+        $this->process_statement($echo, sync_lrs_competencies::VERB_VALIDATED);
+        ob_end_clean();
+
+        $usercompetency = $DB->get_record('competency_usercomp', ['userid' => $learner->id]);
+        $this->assertEmpty($usercompetency->proficiency);
+        $this->assertSame(1, (int) $usercompetency->grade);
+    }
+
+    public function test_a_middle_rating_is_graded_in_the_middle_of_the_scale(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $learner = $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['scaled' => 0.5]);
+
+        ob_start();
+        $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
+        ob_end_clean();
+
+        $grade = (int) $DB->get_field('competency_usercomp', 'grade', ['userid' => $learner->id]);
+        $this->assertGreaterThan(1, $grade);
+        $this->assertLessThan(4, $grade);
+    }
+
+    public function test_a_null_assessment_extension_is_not_treated_as_no_rating(): void {
+        $this->resetAfterTest(true);
+        $this->expectOutputRegex('/without a usable level/');
+        $this->configure_trust();
+        $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $statement->context->extensions->{sync_lrs_competencies::EXT_ASSESSMENT} = null;
+
+        $this->assertFalse($this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED));
+    }
+
     /**
      * Trust the test Moodle credential to assert and validate for the test realm, and the Blueprint
      * credential to assert for the other realm.
