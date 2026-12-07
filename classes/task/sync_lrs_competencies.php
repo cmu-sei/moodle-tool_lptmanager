@@ -510,7 +510,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         // An assessor's rating says how well the learner did, not only that they did it. Without
         // the extension the statement means "proficient", as it always has.
         $scaled = null;
-        if (property_exists($extensions, self::EXT_ASSESSMENT)) {
+        if (is_object($extensions) && property_exists($extensions, self::EXT_ASSESSMENT)) {
             $scaled = $this->extract_scaled_rating($extensions->{self::EXT_ASSESSMENT});
             if ($scaled === null) {
                 mtrace("Statement {$statementid} has an assessment rating without a usable level, skipping.");
@@ -519,7 +519,8 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         }
 
         // Find and grade matching competencies across all of the user's learning plans.
-        $result = $this->grade_competency_in_plans($user, $idnumber, $frameworkid, $statementid, $scaled, $verb === self::VERB_VALIDATED);
+        $isvalidation = $verb === self::VERB_VALIDATED;
+        $result = $this->grade_competency_in_plans($user, $idnumber, $frameworkid, $statementid, $scaled, $isvalidation);
 
         $competencyid = $result['competencyid'];
         if ($competencyid === null) {
@@ -930,7 +931,9 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         ?float $scaled = null,
         bool $isvalidation = false
     ): void {
-        $grade = $scaled === null ? $this->get_proficient_grade($competency) : $this->get_grade_for_level($competency, $scaled);
+        $grade = $scaled === null
+            ? $this->get_proficient_grade($competency)
+            : $this->get_grade_for_level($competency, $scaled);
         if ($grade === null) {
             mtrace("Could not determine a grade for competency {$competency->get('idnumber')}.");
             return;
@@ -950,7 +953,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         }
         // The echo of a low rating is a validated statement with no level of its own, which would
         // otherwise be graded as proficient and undo the rating it reports.
-        if ($isvalidation && $usercompetency && $usercompetency->get('grade') !== null) {
+        if ($isvalidation && $scaled === null && $usercompetency && $usercompetency->get('grade') !== null) {
             mtrace("Competency {$competency->get('idnumber')} is already graded in plan {$plan->get('id')}, not regrading.");
             return;
         }
@@ -1011,7 +1014,8 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
             return null;
         }
 
-        return 1 + (int) round($scaled * ($count - 1));
+        // Halves round down: a rating exactly between two values must not take the higher one.
+        return 1 + (int) ceil($scaled * ($count - 1) - 0.5);
     }
 
     /**

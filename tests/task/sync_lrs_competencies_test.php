@@ -848,6 +848,38 @@ final class sync_lrs_competencies_test extends \advanced_testcase {
         $this->assertLessThan(4, $grade);
     }
 
+    public function test_a_validated_statement_with_its_own_rating_can_upgrade_a_low_grade(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $learner = $this->create_learner_with_plan();
+        $low = $this->asserted_statement();
+        $this->rate($low, ['scaled' => 0.0]);
+        $high = $this->validated_statement();
+        $high->id = 'statement-2';
+        $this->rate($high, ['scaled' => 1.0]);
+
+        ob_start();
+        $this->process_statement($low, sync_lrs_competencies::VERB_ASSERTED);
+        $this->process_statement($high, sync_lrs_competencies::VERB_VALIDATED);
+        ob_end_clean();
+
+        $this->assertSame(1, (int) $DB->get_field('competency_usercomp', 'proficiency', ['userid' => $learner->id]));
+    }
+
+    public function test_a_non_object_extensions_value_does_not_crash_the_sync(): void {
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $statement->context->extensions = [];
+
+        ob_start();
+        $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
+        ob_end_clean();
+        $this->assertTrue(true);
+    }
+
     public function test_a_null_assessment_extension_is_not_treated_as_no_rating(): void {
         $this->resetAfterTest(true);
         $this->expectOutputRegex('/without a usable level/');
