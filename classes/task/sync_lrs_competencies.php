@@ -62,6 +62,9 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
     /** @var string TLA extension naming the learner of a validated statement. */
     const EXT_LEARNER = 'https://w3id.org/xapi/tla/extensions/learner';
 
+    /** @var string Context extension carrying an assessor's rating (raw, min, max, scaled) of the learner. */
+    const EXT_ASSESSMENT = 'https://crucible.sei.cmu.edu/xapi/ext/assessment';
+
     /** @var int Maximum time to establish a connection to the LRS. */
     const CONNECT_TIMEOUT_SECONDS = 5;
 
@@ -504,8 +507,19 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
             return false;
         }
 
+        // An assessor's rating says how well the learner did, not only that they did it. Without
+        // the extension the statement means "proficient", as it always has.
+        $scaled = null;
+        if (isset($extensions->{self::EXT_ASSESSMENT})) {
+            $scaled = $this->extract_scaled_rating($extensions->{self::EXT_ASSESSMENT});
+            if ($scaled === null) {
+                mtrace("Statement {$statementid} has an assessment rating without a usable level, skipping.");
+                return false;
+            }
+        }
+
         // Find and grade matching competencies across all of the user's learning plans.
-        $result = $this->grade_competency_in_plans($user, $idnumber, $frameworkid, $statementid);
+        $result = $this->grade_competency_in_plans($user, $idnumber, $frameworkid, $statementid, $scaled);
 
         $competencyid = $result['competencyid'];
         if ($competencyid === null) {
@@ -856,13 +870,15 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
      * @param string $idnumber The competency idnumber from the xAPI statement.
      * @param int $frameworkid The allowed framework the statement resolved to.
      * @param string $statementid The xAPI statement ID (for evidence note).
+     * @param float|null $scaled The assessed level from 0 (lowest) to 1 (highest), or null for proficient.
      * @return array{competencyid: int|null, planid: int|null} The first matched competency and plan IDs.
      */
     private function grade_competency_in_plans(
         object $user,
         string $idnumber,
         int $frameworkid,
-        string $statementid
+        string $statementid,
+        ?float $scaled = null
     ): array {
         $result = ['competencyid' => null, 'planid' => null];
         $plans = api::list_user_plans($user->id);
@@ -877,7 +893,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
                     continue;
                 }
                 $competency = $pc->competency;
-                $this->grade_competency($plan, $competency, $statementid);
+                $this->grade_competency($plan, $competency, $statementid, $scaled);
                 if ($result['competencyid'] === null) {
                     $result['competencyid'] = $competency->get('id');
                     $result['planid'] = $plan->get('id');
@@ -895,20 +911,24 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
     /**
      * Grade a competency in a learning plan.
      *
-     * Resolves the proficient grade value from the competency's scale configuration.
+     * Without an assessed level the proficient grade is used. With one, the level is mapped onto
+     * the competency's scale, so a low rating gets a low grade and Moodle's own scale settings
+     * decide whether it counts as proficient.
      *
      * @param \core_competency\plan $plan The learning plan.
      * @param \core_competency\competency $competency The competency to grade.
      * @param string $statementid The xAPI statement ID for the evidence note.
+     * @param float|null $scaled The assessed level from 0 (lowest) to 1 (highest), or null for proficient.
      */
     private function grade_competency(
         \core_competency\plan $plan,
         \core_competency\competency $competency,
-        string $statementid
+        string $statementid,
+        ?float $scaled = null
     ): void {
-        $grade = $this->get_proficient_grade($competency);
+        $grade = $scaled === null ? $this->get_proficient_grade($competency) : $this->get_grade_for_level($competency, $scaled);
         if ($grade === null) {
-            mtrace("Could not determine proficient grade for competency {$competency->get('idnumber')}.");
+            mtrace("Could not determine a grade for competency {$competency->get('idnumber')}.");
             return;
         }
 
@@ -933,6 +953,70 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         } catch (\Exception $e) {
             mtrace("Failed to grade competency {$competency->get('idnumber')}: {$e->getMessage()}");
         }
+    }
+
+    /**
+     * Read the assessed level from an assessment extension as a fraction of its scale.
+     *
+     * Uses "scaled" when it is a number from 0 to 1, otherwise works it out from raw, min and max.
+     *
+     * @param mixed $assessment The extension value.
+     * @return float|null The level from 0 to 1, or null if there is no usable level.
+     */
+    private function extract_scaled_rating($assessment): ?float {
+        if (!is_object($assessment)) {
+            return null;
+        }
+        $scaled = $assessment->scaled ?? null;
+        if (!is_int($scaled) && !is_float($scaled)) {
+            $raw = $assessment->raw ?? null;
+            $min = $assessment->min ?? null;
+            $max = $assessment->max ?? null;
+            foreach ([$raw, $min, $max] as $value) {
+                if (!is_int($value) && !is_float($value)) {
+                    return null;
+                }
+            }
+            if ($max <= $min) {
+                return null;
+            }
+            $scaled = ($raw - $min) / ($max - $min);
+        }
+        return ($scaled >= 0 && $scaled <= 1) ? (float) $scaled : null;
+    }
+
+    /**
+     * Map an assessed level onto a competency's scale.
+     *
+     * The lowest level gets the scale's lowest value and the highest level its highest.
+     *
+     * @param \core_competency\competency $competency The competency.
+     * @param float $scaled The assessed level from 0 to 1.
+     * @return int|null The scale value, or null if the scale cannot be read.
+     */
+    private function get_grade_for_level(\core_competency\competency $competency, float $scaled): ?int {
+        $scaleconfig = $competency->get('scaleconfiguration');
+        if (empty($scaleconfig)) {
+            $framework = new \core_competency\competency_framework($competency->get('competencyframeworkid'));
+            $scaleconfig = $framework->get('scaleconfiguration');
+        }
+        $config = empty($scaleconfig) ? null : json_decode($scaleconfig);
+        if (!is_array($config)) {
+            return null;
+        }
+
+        $ids = [];
+        foreach ($config as $item) {
+            if (isset($item->id)) {
+                $ids[] = (int) $item->id;
+            }
+        }
+        if (!$ids) {
+            return null;
+        }
+        sort($ids);
+
+        return $ids[(int) round($scaled * (count($ids) - 1))];
     }
 
     /**

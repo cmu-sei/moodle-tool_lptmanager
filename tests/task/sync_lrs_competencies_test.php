@@ -728,6 +728,89 @@ final class sync_lrs_competencies_test extends \advanced_testcase {
     }
 
     /**
+     * Attach an assessor's rating to a statement.
+     *
+     * @param object $statement The statement to change.
+     * @param array $rating The assessment extension fields.
+     */
+    private function rate(object $statement, array $rating): void {
+        $statement->context->extensions->{sync_lrs_competencies::EXT_ASSESSMENT} = (object) $rating;
+    }
+
+    public function test_a_rating_at_the_bottom_of_the_scale_does_not_make_the_learner_proficient(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $learner = $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['raw' => 1, 'min' => 1, 'max' => 5, 'scaled' => 0.0]);
+
+        ob_start();
+        $applied = $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
+        ob_end_clean();
+
+        $this->assertTrue($applied);
+        $usercompetency = $DB->get_record('competency_usercomp', ['userid' => $learner->id]);
+        $this->assertNotFalse($usercompetency);
+        $this->assertEmpty($usercompetency->proficiency);
+        $this->assertSame(1, (int) $usercompetency->grade);
+    }
+
+    public function test_a_rating_at_the_top_of_the_scale_makes_the_learner_proficient(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $learner = $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['raw' => 5, 'min' => 1, 'max' => 5, 'scaled' => 1.0]);
+
+        ob_start();
+        $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
+        ob_end_clean();
+
+        $this->assertSame(1, (int) $DB->get_field('competency_usercomp', 'proficiency', ['userid' => $learner->id]));
+    }
+
+    public function test_a_rating_without_scaled_is_worked_out_from_raw_min_and_max(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->configure_trust();
+        $learner = $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['raw' => 1, 'min' => 1, 'max' => 5]);
+
+        ob_start();
+        $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
+        ob_end_clean();
+
+        $this->assertSame(1, (int) $DB->get_field('competency_usercomp', 'grade', ['userid' => $learner->id]));
+    }
+
+    public function test_a_rating_without_a_usable_level_grades_nobody(): void {
+        global $DB;
+        $this->resetAfterTest(true);
+        $this->expectOutputRegex('/without a usable level/');
+        $this->configure_trust();
+        $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['comment' => 'no level']);
+
+        $this->assertFalse($this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED));
+        $this->assertFalse($DB->record_exists('competency_usercomp', ['proficiency' => 1]));
+    }
+
+    public function test_a_rating_outside_the_scale_grades_nobody(): void {
+        $this->resetAfterTest(true);
+        $this->expectOutputRegex('/without a usable level/');
+        $this->configure_trust();
+        $this->create_learner_with_plan();
+        $statement = $this->asserted_statement();
+        $this->rate($statement, ['scaled' => 7]);
+
+        $this->assertFalse($this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED));
+    }
+
+    /**
      * Trust the test Moodle credential to assert and validate for the test realm, and the Blueprint
      * credential to assert for the other realm.
      */
