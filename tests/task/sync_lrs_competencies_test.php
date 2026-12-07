@@ -844,8 +844,8 @@ final class sync_lrs_competencies_test extends \advanced_testcase {
         ob_end_clean();
 
         $grade = (int) $DB->get_field('competency_usercomp', 'grade', ['userid' => $learner->id]);
-        $this->assertGreaterThan(1, $grade);
-        $this->assertLessThan(4, $grade);
+        // The generator's default scale has four values; the midpoint takes the lower of the two nearest.
+        $this->assertSame(2, $grade);
     }
 
     public function test_a_validated_statement_with_its_own_rating_can_upgrade_a_low_grade(): void {
@@ -868,16 +868,19 @@ final class sync_lrs_competencies_test extends \advanced_testcase {
     }
 
     public function test_a_non_object_extensions_value_does_not_crash_the_sync(): void {
+        global $DB;
         $this->resetAfterTest(true);
         $this->configure_trust();
-        $this->create_learner_with_plan();
+        $learner = $this->create_learner_with_plan();
         $statement = $this->asserted_statement();
         $statement->context->extensions = [];
 
         ob_start();
         $this->process_statement($statement, sync_lrs_competencies::VERB_ASSERTED);
         ob_end_clean();
-        $this->assertTrue(true);
+
+        // Without a usable extensions map the statement is an unrated one: proficient, as before.
+        $this->assertSame(1, (int) $DB->get_field('competency_usercomp', 'proficiency', ['userid' => $learner->id]));
     }
 
     public function test_a_null_assessment_extension_is_not_treated_as_no_rating(): void {

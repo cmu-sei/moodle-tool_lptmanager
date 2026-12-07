@@ -922,7 +922,8 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
      * @param \core_competency\competency $competency The competency to grade.
      * @param string $statementid The xAPI statement ID for the evidence note.
      * @param float|null $scaled The assessed level from 0 (lowest) to 1 (highest), or null for proficient.
-     * @param bool $isvalidation Whether the statement is a validated one, which never replaces a grade.
+     * @param bool $isvalidation Whether the statement is a validated one. Without a rating of its own it never
+     *     replaces a grade the learner already has.
      */
     private function grade_competency(
         \core_competency\plan $plan,
@@ -1015,7 +1016,7 @@ class sync_lrs_competencies extends \core\task\scheduled_task {
         }
 
         // Halves round down: a rating exactly between two values must not take the higher one.
-        return 1 + (int) ceil($scaled * ($count - 1) - 0.5);
+        return 1 + (int) ceil($scaled * ($count - 1) - 0.5 - 1e-9);
     }
 
     /**
